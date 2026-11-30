@@ -93,7 +93,7 @@ rec {
   # Semantics per option:
   #   - allowedDomains: replace wholesale, or `//`-merge onto the
   #     exported `agentDomains` default. The agent base domains are
-  #     always merged on top.
+  #     merged on top, unless includeBaseDomains = false.
   #   - extraPackages / extraR{w,o}{Dirs,Files}: lists appended
   #     onto the built-in defaults.
   #   - allowNix / allowUnixSockets / allowHeadlessBrowsers /
@@ -122,6 +122,11 @@ rec {
           ]);
         default = domains.agentDomains;
         description = "Host-origin allowlist. Per key: \"*\", a list of HTTP methods, or { methods; paths; } to allow only the listed paths.";
+      };
+      includeBaseDomains = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Merge the agent base domains (for example anthropic.com for Claude) on top of allowedDomains. The base domains win over a key in allowedDomains. Set to false to supply the complete allowlist in allowedDomains. If you set false, add the API host of the agent to allowedDomains, or the agent cannot reach its backend.";
       };
       allowNix = lib.mkOption {
         type = lib.types.bool;
@@ -197,7 +202,9 @@ rec {
       roDirs = (agent.roDirs or [ ]) ++ cfg.extraRoDirs;
       roFiles = (agent.roFiles or [ ]) ++ cfg.extraRoFiles;
       env = agent.env // cfg.extraEnv;
-      allowedDomains = lib.mapAttrs (_: allowlistValue) (cfg.allowedDomains // agent.baseDomains);
+      allowedDomains = lib.mapAttrs (_: allowlistValue) (
+        cfg.allowedDomains // lib.optionalAttrs cfg.includeBaseDomains agent.baseDomains
+      );
       inherit (cfg)
         allowNix
         allowUnixSockets

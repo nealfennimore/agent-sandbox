@@ -383,6 +383,7 @@ Each builder accepts these options:
 | --- | --- | --- |
 | `package` | the agent package from nixpkgs | **Replace.** The agent package to wrap. `pkg` is an accepted alias. |
 | `allowedDomains` | `agentDomains` | **Replace.** The host-origin allowlist. Pass a new attrset, or `//`-merge onto `agentDomains`. |
+| `includeBaseDomains` | `true` | **Replace.** Merge the base domains of the agent (for example `anthropic.com` and `claude.com` for Claude) on top of `allowedDomains`. The base domains win over a key in `allowedDomains`. Set to `false` to supply the complete allowlist yourself. See "Remove the base domains of an agent". |
 | `allowNix` | `false` | **Replace.** Expose the host nix daemon socket and the whole nix store, and add `pkgs.nix` to the agent PATH. Requires `allowUnixSockets = true`. |
 | `allowUnixSockets` | `false` | **Replace.** Permit AF_UNIX sockets. The agent connects in directories it can read, and binds in directories it can write. |
 | `allowHeadlessBrowsers` | `[ ]` | **Replace.** Headless browser engines the sandbox accommodates: `"chromium"`, `"firefox"`. Requires `allowUnixSockets = true` on Linux. |
@@ -496,6 +497,32 @@ Rules for a key with a port:
 The port support comes from `patches/proxy-ports.patch`, which this flake
 applies to the `agent-sandbox.nix` input. Upstream allows port 443 for `CONNECT`
 and port 80 for plaintext only.
+
+#### Remove the base domains of an agent
+
+Each agent has base domains that the builder merges on top of
+`allowedDomains`. For example, Claude has `anthropic.com` and `claude.com`,
+and Codex has `openai.com` and `chatgpt.com`. The base domains win over a key
+with the same name in `allowedDomains`.
+
+To supply the complete allowlist yourself, set `includeBaseDomains = false`.
+The proxy then allows only the keys in `allowedDomains`. Use this option to
+send the agent through a gateway, or to narrow an API host with a path rule:
+
+```nix
+agentbox.packages.${system}.claude.extend {
+  includeBaseDomains = false;
+  allowedDomains = {
+    "anthropic.com" = {
+      methods = [ "POST" ];
+      paths = [ "/v1/messages" ];
+    };
+  };
+}
+```
+
+If you set `includeBaseDomains = false`, add the API host of the agent to
+`allowedDomains`. Without the API host, the agent cannot reach its backend.
 
 ### Path rules
 
@@ -689,7 +716,8 @@ Notes:
   references for secrets so they expand at runtime and stay out of the
   `/nix/store`. A key matching a default (e.g. `GITHUB_TOKEN`) overrides it.
 - Replacing `allowedDomains` entirely (without `// agentDomains`) drops the
-  default Anthropic/GitHub origins, so the agent won't be able to reach them.
+  default GitHub origins. The base domains of the agent stay, unless
+  `includeBaseDomains = false`.
   Pass `[ ]` to block all egress.
 
 ### Example downstream flake with a VM

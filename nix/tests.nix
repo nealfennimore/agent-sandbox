@@ -319,6 +319,10 @@ let
       expr = (claudeCfg { }).allowedDomains;
       expected = domains.agentDomains;
     };
+    testDefaultIncludeBaseDomains = {
+      expr = (claudeCfg { }).includeBaseDomains;
+      expected = true;
+    };
 
     # The extra* lists append. Two modules that define one list
     # concatenate their definitions.
@@ -547,6 +551,57 @@ in
         # A path rule reaches the proxy as an object with two keys only.
         allowlist_is '.["buzz.example"] == {"methods":["GET"],"paths":["/buzz/agent/mcp/fable","/buzz/agent/mcp/fable/*"]}'
         ${githubAllowlistAssertions}
+      '';
+    };
+
+    # By default, includeBaseDomains is true. The agent base domains
+    # reach the allowlist even when allowedDomains replaces the
+    # default, and a base domain wins over a key with the same name.
+    sandbox-base-domains-default = mkSandboxCheck {
+      name = "sandbox-base-domains-default";
+      binName = "claude";
+      drv = sandbox.mkAgentSandbox agents.claude {
+        package = stubClaude;
+        allowedDomains = {
+          "gateway.example" = "*";
+          "anthropic.com" = {
+            methods = [ "POST" ];
+            paths = [ "/v1/messages" ];
+          };
+        };
+      };
+      assertions = ''
+        allowlist_is '.["gateway.example"] == "*"'
+        # The base domains of the agent are present.
+        allowlist_is '.["anthropic.com"] == "*"'
+        allowlist_is '.["claude.com"] == "*"'
+        # The replacement allowedDomains dropped the GitHub defaults.
+        allowlist_is 'has("github.com") == false'
+      '';
+    };
+
+    # includeBaseDomains = false drops the agent base domains. The
+    # allowlist is exactly allowedDomains, so a caller can narrow an
+    # agent API host to a path rule.
+    sandbox-no-base-domains = mkSandboxCheck {
+      name = "sandbox-no-base-domains";
+      binName = "claude";
+      drv = sandbox.mkAgentSandbox agents.claude {
+        package = stubClaude;
+        includeBaseDomains = false;
+        allowedDomains = {
+          "gateway.example" = "*";
+          "anthropic.com" = {
+            methods = [ "POST" ];
+            paths = [ "/v1/messages" ];
+          };
+        };
+      };
+      assertions = ''
+        allowlist_is '.["gateway.example"] == "*"'
+        allowlist_is '.["anthropic.com"] == {"methods":["POST"],"paths":["/v1/messages"]}'
+        allowlist_is 'has("claude.com") == false'
+        allowlist_is 'has("github.com") == false'
       '';
     };
 
