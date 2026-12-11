@@ -1,17 +1,17 @@
 {
-  "version": "1.19.6",
+  "version": "2.5.1",
   "platforms": {
     "darwin-arm64": {
       "asset": "opencode-darwin-arm64.zip",
-      "checksum": "c0be3f34dde2fdcb31b25120f303c6ed5b69b828f16e5e0fbecff21a882adda1"
+      "checksum": "f24bb17c7176a9064827b5098d953583aed4df89b01432ae99abfe3e6068e5ca"
     },
     "linux-arm64": {
       "asset": "opencode-linux-arm64.tar.gz",
-      "checksum": "5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac"
+      "checksum": "6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372"
     },
     "linux-x64": {
       "asset": "opencode-linux-x64.tar.gz",
-      "checksum": "47734e08968b30cc22a0bffb6d9feeed76ad4aa743213a12122040392d09a057"
+      "checksum": "44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def"
     }
   }
 }

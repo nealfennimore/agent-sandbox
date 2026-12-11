@@ -1,21 +1,21 @@
 {
-  "version": "1.5.22",
+  "version": "1.5.28",
   "platforms": {
     "linux-arm64": {
       "asset": "agy_cli_linux_arm64.tar.gz",
-      "checksum": "e30a9c3967d83cbd133db82270f2f594cecf2d69b015d233687c0b9554478df1"
+      "checksum": "5080e164544c0fd2f94bb2734e8a510d93793f0d7f0a58e62e5b9542540d7479"
     },
     "linux-x64": {
       "asset": "agy_cli_linux_x64.tar.gz",
-      "checksum": "20bb40340b92eaa59adac40b4b7afa02da0d10eed87faeac46d89bea009c648b"
+      "checksum": "b648a39bbab6d15c9b8516395cc59a14e39ae6c3ead23dc7f9d98cfe37371613"
     },
     "darwin-arm64": {
       "asset": "agy_cli_mac_arm64.tar.gz",
-      "checksum": "41c133a87705e7ac33c5cb79f180c57ab1749468874fc11d1517f4e2b5f7e3ef"
+      "checksum": "ea9343acb68580aa320251fc4d9573fcea11d88871b7f0fb55e42037650941ca"
     },
     "darwin-x64": {
       "asset": "agy_cli_mac_x64.tar.gz",
-      "checksum": "f370a68c102cc68f315c460b7e88770323e252787f20719c783d8ee954bc07de"
+      "checksum": "ef2d68f91b503eef46546019098a23e657caf8156b714ae30d49d30b055a9271"
     }
   }
 }
