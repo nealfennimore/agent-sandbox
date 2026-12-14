@@ -29,6 +29,12 @@ rec {
       # warning: the variable is skipped and the agent falls back to its
       # own stored credentials. See patches/unresolved-env-warn.patch.
       ../patches/unresolved-env-warn.patch
+      # Upstream makes the proxy CA and its leaf certificates valid for
+      # 24 hours, so a longer session gets TLS errors. This patch adds a
+      # certValidityDays argument to mkSandbox, with a default of 30.
+      # The patch applies on top of proxy-ports.patch and
+      # proxy-paths.patch. See patches/proxy-cert-validity.patch.
+      ../patches/proxy-cert-validity.patch
     ];
   };
   sbx = import sbxSrc { inherit pkgs; };
@@ -99,6 +105,8 @@ rec {
   #   - allowNix / allowUnixSockets / allowHeadlessBrowsers /
   #     allowedHostPorts / publishedPorts: passed to agent-sandbox.nix
   #     unchanged. See its README for the semantics of each.
+  #   - certValidityDays: days the proxy certificates stay valid.
+  #     See patches/proxy-cert-validity.patch.
   #   - extraEnv: attrset `//`-merged onto the default env (later
   #     keys win, so it can also override defaults).
   sandboxModule = agent: {
@@ -139,7 +147,12 @@ rec {
         description = "Permit AF_UNIX sockets. The agent connects in directories it can read, and binds in directories it can write.";
       };
       allowHeadlessBrowsers = lib.mkOption {
-        type = with lib.types; listOf (enum [ "chromium" "firefox" ]);
+        type =
+          with lib.types;
+          listOf (enum [
+            "chromium"
+            "firefox"
+          ]);
         default = [ ];
         description = "Headless browser engines the sandbox accommodates. On Linux this requires allowUnixSockets = true. Put the browser and its driver in extraPackages.";
       };
@@ -149,9 +162,7 @@ rec {
         description = "Host-local TCP ports the sandbox can reach. null allows every host-local TCP port. In the microVM these are the guest's own ports, not the host's.";
       };
       publishedPorts = lib.mkOption {
-        type =
-          with lib.types;
-          listOf (either (ints.between 1 65535) (submodule publishedPortModule));
+        type = with lib.types; listOf (either (ints.between 1 65535) (submodule publishedPortModule));
         default = [ ];
         description = "TCP ports forwarded into the sandbox, so a service the agent runs is reachable from outside. An entry is a port number, which binds 127.0.0.1, or { port, bindAddr }.";
       };
@@ -179,6 +190,11 @@ rec {
         type = with lib.types; listOf str;
         default = [ ];
         description = "Read-only files appended onto the defaults.";
+      };
+      certValidityDays = lib.mkOption {
+        type = lib.types.ints.between 1 36500;
+        default = 30;
+        description = "Days that the proxy CA and its leaf certificates stay valid. The proxy makes a new CA for each session, so this value limits the length of one session.";
       };
       extraEnv = lib.mkOption {
         type = with lib.types; attrsOf str;
@@ -211,6 +227,7 @@ rec {
         allowHeadlessBrowsers
         allowedHostPorts
         publishedPorts
+        certValidityDays
         ;
     };
 
@@ -250,7 +267,14 @@ rec {
       passthru = (prev.passthru or { }) // {
         inherit (drv) buildSpec;
         sandboxConfig = config;
-        extend = extra: mkAgentSandbox agent { imports = [ config extra ]; };
+        extend =
+          extra:
+          mkAgentSandbox agent {
+            imports = [
+              config
+              extra
+            ];
+          };
       };
     });
 }

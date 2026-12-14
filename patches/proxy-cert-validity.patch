@@ -1,0 +1,355 @@
+diff --git a/launcher/lib/build_spec.py b/launcher/lib/build_spec.py
+index afd7bbc..216901c 100644
+--- a/launcher/lib/build_spec.py
++++ b/launcher/lib/build_spec.py
+@@ -16,16 +16,20 @@ class ProxySpec:
+     allowlist_file: Path
+     # Testing only; empty in production builds.
+     redirects: Mapping[str, str]
++    # Days the proxy CA and its leaf certificates stay valid.
++    cert_validity_days: int = 30
+ 
+     @classmethod
+     def from_dict(cls, data: Mapping[str, Any]) -> Self:
+         binary = Path(data["binary"])
+         allowlist_file = Path(data["allowlist_file"])
+         redirects = dict(data["redirects"])
++        cert_validity_days = int(data.get("cert_validity_days", 30))
+         return cls(
+             binary=binary,
+             allowlist_file=allowlist_file,
+             redirects=redirects,
++            cert_validity_days=cert_validity_days,
+         )
+ 
+ 
+diff --git a/launcher/lib/session_state.py b/launcher/lib/session_state.py
+index 23039fe..7133722 100644
+--- a/launcher/lib/session_state.py
++++ b/launcher/lib/session_state.py
+@@ -154,7 +154,10 @@ def remove_sandbox_dir(directory: Path) -> None:
+ 
+ def _start_proxy(proxy: ProxySpec, session_dir: Path) -> subprocess.Popen[str]:
+     pairs = [f"{host}={address}" for host, address in proxy.redirects.items()]
+-    environ = {"SANDBOX_PROXY_REDIRECT": ",".join(pairs)}
++    environ = {
++        "SANDBOX_PROXY_REDIRECT": ",".join(pairs),
++        "SANDBOX_PROXY_CERT_VALIDITY_DAYS": str(proxy.cert_validity_days),
++    }
+ 
+     log = (session_dir / PROXY_LOG).open("a", encoding="utf-8")
+     argv = [
+diff --git a/lib/sandbox.nix b/lib/sandbox.nix
+index 19c1b2d..22e5914 100644
+--- a/lib/sandbox.nix
++++ b/lib/sandbox.nix
+@@ -17,6 +17,9 @@
+   allowedDomains ? null,
+   allowedHostPorts ? [ ],
+   publishedPorts ? [ ],
++  # Days that the proxy CA and its leaf certificates stay valid. The proxy
++  # makes a new CA for each session, so this limits one session only.
++  certValidityDays ? 30,
+   # Internal, for the test harness: maps "host" to "addr:port" so the proxy
+   # dials a local address instead of resolving the original.
+   _proxyRedirects ? { },
+@@ -64,6 +67,8 @@ let
+ 
+   validatedProxyRedirects = shared.validateProxyRedirects _proxyRedirects;
+ 
++  validatedCertValidityDays = shared.validateCertValidityDays certValidityDays;
++
+   sandboxBuildSpec =
+     import ./spec.nix
+       {
+@@ -92,6 +97,7 @@ let
+         preEntryScript = shared.preEntryScript;
+         jobControlScript = shared.jobControlScript;
+         allowedDomains = allowedDomains;
++        certValidityDays = validatedCertValidityDays;
+         _proxyRedirects = validatedProxyRedirects;
+       };
+ 
+diff --git a/lib/shared.nix b/lib/shared.nix
+index dc2d3b2..979fd75 100644
+--- a/lib/shared.nix
++++ b/lib/shared.nix
+@@ -157,6 +157,12 @@ let
+         builtins.throw "${errorPrefix} _proxyRedirects hosts must not contain \",\" or \"=\", and addresses must not contain \",\". Invalid: ${builtins.toJSON invalid}"
+       else
+         proxyRedirects;
++  validateCertValidityDays =
++    certValidityDays:
++    if !(builtins.isInt certValidityDays) || certValidityDays < 1 || certValidityDays > 36500 then
++      builtins.throw "${errorPrefix} certValidityDays must be an integer from 1 to 36500"
++    else
++      certValidityDays;
+   assertNoLegacyArgs =
+     {
+       restrictNetwork,
+@@ -314,6 +320,7 @@ in
+   validateAllowHeadlessBrowsers = validateAllowHeadlessBrowsers;
+   validateWorkspaceDir = validateWorkspaceDir;
+   validateProxyRedirects = validateProxyRedirects;
++  validateCertValidityDays = validateCertValidityDays;
+   preEntryScript = preEntryScript;
+   jobControlScript = jobControlScript;
+   launcherPackage = launcherPackage;
+diff --git a/lib/spec.nix b/lib/spec.nix
+index 916837f..38c6357 100644
+--- a/lib/spec.nix
++++ b/lib/spec.nix
+@@ -23,6 +23,7 @@
+   preEntryScript,
+   jobControlScript,
+   allowedDomains,
++  certValidityDays ? 30,
+   _proxyRedirects ? { },
+ }:
+ let
+@@ -69,6 +70,7 @@ let
+         binary = "${shared.sandboxProxy}/bin/sandbox-proxy";
+         allowlist_file = "${shared.mkAllowlistFile allowedDomains}";
+         redirects = _proxyRedirects;
++        cert_validity_days = certValidityDays;
+       };
+ 
+   platformFields =
+diff --git a/proxy/main.go b/proxy/main.go
+index 354ccfe..3d367ee 100644
+--- a/proxy/main.go
++++ b/proxy/main.go
+@@ -586,15 +586,48 @@ func portOf(addr string) string {
+ 
+ const maxCachedCerts = 1024
+ 
++// defaultCertValidityDays is the validity of the CA and the leaf
++// certificates when SANDBOX_PROXY_CERT_VALIDITY_DAYS is unset or empty. The
++// proxy makes a new CA for each session, so this limits one session only.
++const defaultCertValidityDays = 30
++
++// maxCertValidityDays keeps time.Now().Add(validity) far below the overflow
++// of time.Duration (about 292 years).
++const maxCertValidityDays = 36500
++
++// parseCertValidity reads SANDBOX_PROXY_CERT_VALIDITY_DAYS: a whole number of
++// days from 1 to maxCertValidityDays. An empty value gives the default.
++func parseCertValidity(s string) (time.Duration, error) {
++	if s == "" {
++		return defaultCertValidityDays * 24 * time.Hour, nil
++	}
++	days, err := strconv.Atoi(s)
++	if err != nil || days < 1 || days > maxCertValidityDays {
++		return 0, fmt.Errorf("%q is not a whole number of days from 1 to %d", s, maxCertValidityDays)
++	}
++	return time.Duration(days) * 24 * time.Hour, nil
++}
++
++// leafNotAfter gives the expiry of a leaf certificate: validity from now, but
++// never after the CA expires. A client refuses a leaf that outlives its CA.
++func leafNotAfter(caCert *x509.Certificate, validity time.Duration) time.Time {
++	notAfter := time.Now().Add(validity)
++	if notAfter.After(caCert.NotAfter) {
++		return caCert.NotAfter
++	}
++	return notAfter
++}
++
+ // The ephemeral CA that mints per-host leaf certificates.
+ type certAuthority struct {
+ 	cert      *x509.Certificate
+ 	key       *ecdsa.PrivateKey
++	validity  time.Duration
+ 	cache     sync.Map // hostname -> *tls.Certificate
+ 	cacheSize atomic.Int64
+ }
+ 
+-func newCertAuthority() (*certAuthority, error) {
++func newCertAuthority(validity time.Duration) (*certAuthority, error) {
+ 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+ 	if err != nil {
+ 		return nil, err
+@@ -610,7 +643,7 @@ func newCertAuthority() (*certAuthority, error) {
+ 			Organization: []string{"sandbox-proxy"},
+ 		},
+ 		NotBefore:             time.Now().Add(-1 * time.Hour),
+-		NotAfter:              time.Now().Add(24 * time.Hour),
++		NotAfter:              time.Now().Add(validity),
+ 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+ 		BasicConstraintsValid: true,
+ 		IsCA:                  true,
+@@ -624,7 +657,7 @@ func newCertAuthority() (*certAuthority, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return &certAuthority{cert: cert, key: key}, nil
++	return &certAuthority{cert: cert, key: key, validity: validity}, nil
+ }
+ 
+ func (ca *certAuthority) writeCert(path string) error {
+@@ -652,7 +685,7 @@ func (ca *certAuthority) mintCert(hostname string) (*tls.Certificate, error) {
+ 		SerialNumber: serial,
+ 		Subject:      pkix.Name{CommonName: hostname},
+ 		NotBefore:    time.Now().Add(-1 * time.Hour),
+-		NotAfter:     time.Now().Add(24 * time.Hour),
++		NotAfter:     leafNotAfter(ca.cert, ca.validity),
+ 		KeyUsage:     x509.KeyUsageDigitalSignature,
+ 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+ 		DNSNames:     []string{hostname},
+@@ -886,7 +919,13 @@ func main() {
+ 		os.Exit(1)
+ 	}
+ 
+-	ca, err := newCertAuthority()
++	validity, err := parseCertValidity(os.Getenv("SANDBOX_PROXY_CERT_VALIDITY_DAYS"))
++	if err != nil {
++		fmt.Fprintln(os.Stderr, "parse SANDBOX_PROXY_CERT_VALIDITY_DAYS:", err)
++		os.Exit(1)
++	}
++
++	ca, err := newCertAuthority(validity)
+ 	if err != nil {
+ 		fmt.Fprintln(os.Stderr, "generate CA:", err)
+ 		os.Exit(1)
+diff --git a/proxy/main_test.go b/proxy/main_test.go
+index 2d0771f..d82b3db 100644
+--- a/proxy/main_test.go
++++ b/proxy/main_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"bufio"
+ 	"bytes"
+ 	"crypto/tls"
++	"crypto/x509"
+ 	"errors"
+ 	"fmt"
+ 	"io"
+@@ -499,7 +500,7 @@ func TestWebSocketTunnel(t *testing.T) {
+ 		io.Copy(conn, br)
+ 	}()
+ 
+-	ca, err := newCertAuthority()
++	ca, err := newCertAuthority(defaultCertValidityDays * 24 * time.Hour)
+ 	if err != nil {
+ 		t.Fatalf("new cert authority: %v", err)
+ 	}
+@@ -650,7 +651,7 @@ func TestHeaderLimitReader(t *testing.T) {
+ }
+ 
+ func TestHandleRejectsOversizedHeader(t *testing.T) {
+-	ca, err := newCertAuthority()
++	ca, err := newCertAuthority(defaultCertValidityDays * 24 * time.Hour)
+ 	if err != nil {
+ 		t.Fatalf("new cert authority: %v", err)
+ 	}
+@@ -687,7 +688,7 @@ func TestHandleRefusesNonASCIIHost(t *testing.T) {
+ 	}
+ 	for _, c := range cases {
+ 		t.Run(c.name, func(t *testing.T) {
+-			ca, err := newCertAuthority()
++			ca, err := newCertAuthority(defaultCertValidityDays * 24 * time.Hour)
+ 			if err != nil {
+ 				t.Fatalf("new cert authority: %v", err)
+ 			}
+@@ -724,7 +725,7 @@ func TestHandleMITMDeadlinesClientHandshake(t *testing.T) {
+ 	clientHandshakeTimeout = 50 * time.Millisecond
+ 	defer func() { clientHandshakeTimeout = old }()
+ 
+-	ca, err := newCertAuthority()
++	ca, err := newCertAuthority(defaultCertValidityDays * 24 * time.Hour)
+ 	if err != nil {
+ 		t.Fatalf("new cert authority: %v", err)
+ 	}
+@@ -833,7 +834,7 @@ func TestServeRefusesBeyondMaxConns(t *testing.T) {
+ 		}
+ 	}()
+ 
+-	ca, err := newCertAuthority()
++	ca, err := newCertAuthority(defaultCertValidityDays * 24 * time.Hour)
+ 	if err != nil {
+ 		t.Fatalf("new cert authority: %v", err)
+ 	}
+@@ -1007,3 +1008,55 @@ func TestLoadConfigRejectsBadPathPolicy(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestParseCertValidity(t *testing.T) {
++	day := 24 * time.Hour
++	for in, want := range map[string]time.Duration{
++		"":      defaultCertValidityDays * day,
++		"1":     day,
++		"30":    30 * day,
++		"36500": 36500 * day,
++	} {
++		got, err := parseCertValidity(in)
++		if err != nil || got != want {
++			t.Errorf("parseCertValidity(%q) = %v, %v; want %v", in, got, err, want)
++		}
++	}
++	for _, in := range []string{"0", "-1", "36501", "1.5", "30d", " 30"} {
++		if _, err := parseCertValidity(in); err == nil {
++			t.Errorf("parseCertValidity(%q) accepted an invalid value", in)
++		}
++	}
++}
++
++func TestCertValidity(t *testing.T) {
++	validity := 7 * 24 * time.Hour
++	ca, err := newCertAuthority(validity)
++	if err != nil {
++		t.Fatalf("new cert authority: %v", err)
++	}
++	if d := time.Until(ca.cert.NotAfter) - validity; d > time.Minute || d < -time.Minute {
++		t.Errorf("CA NotAfter %v is not about %v from now", ca.cert.NotAfter, validity)
++	}
++	tlsCert, err := ca.mintCert("example.com")
++	if err != nil {
++		t.Fatalf("mint cert: %v", err)
++	}
++	leaf, err := x509.ParseCertificate(tlsCert.Certificate[0])
++	if err != nil {
++		t.Fatalf("parse leaf: %v", err)
++	}
++	if leaf.NotAfter.After(ca.cert.NotAfter) {
++		t.Errorf("leaf NotAfter %v is after CA NotAfter %v", leaf.NotAfter, ca.cert.NotAfter)
++	}
++	if d := time.Until(leaf.NotAfter) - validity; d > time.Minute || d < -time.Minute {
++		t.Errorf("leaf NotAfter %v is not about %v from now", leaf.NotAfter, validity)
++	}
++}
++
++func TestLeafNotAfterCapsAtCA(t *testing.T) {
++	caCert := &x509.Certificate{NotAfter: time.Now().Add(time.Hour)}
++	if got := leafNotAfter(caCert, 24*time.Hour); !got.Equal(caCert.NotAfter) {
++		t.Errorf("leafNotAfter = %v; want the CA NotAfter %v", got, caCert.NotAfter)
++	}
++}
+diff --git a/tests/unit/test_session_state.py b/tests/unit/test_session_state.py
+index fd73ca2..31b6c60 100644
+--- a/tests/unit/test_session_state.py
++++ b/tests/unit/test_session_state.py
+@@ -55,7 +55,7 @@ def test_a_session_with_a_dead_pid_is_removed(tmp_path: Path) -> None:
+     assert not _session(tmp_path, 2).exists()
+ 
+ 
+-def test_the_proxy_gets_only_the_redirect_variable(
++def test_the_proxy_gets_only_its_own_variables(
+     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+ ) -> None:
+     envs: list[dict[str, str]] = []
+@@ -69,8 +69,14 @@ def test_the_proxy_gets_only_the_redirect_variable(
+         binary=Path("/nix/store/proxy/bin/sandbox-proxy"),
+         allowlist_file=Path("/nix/store/allowlist.json"),
+         redirects={"httpbin.test": "127.0.0.1:1"},
++        cert_validity_days=7,
+     )
+ 
+     _start_proxy(proxy, tmp_path)
+ 
+-    assert envs == [{"SANDBOX_PROXY_REDIRECT": "httpbin.test=127.0.0.1:1"}]
++    assert envs == [
++        {
++            "SANDBOX_PROXY_REDIRECT": "httpbin.test=127.0.0.1:1",
++            "SANDBOX_PROXY_CERT_VALIDITY_DAYS": "7",
++        }
++    ]

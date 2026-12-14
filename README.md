@@ -389,6 +389,7 @@ Each builder accepts these options:
 | `allowHeadlessBrowsers` | `[ ]` | **Replace.** Headless browser engines the sandbox accommodates: `"chromium"`, `"firefox"`. Requires `allowUnixSockets = true` on Linux. |
 | `allowedHostPorts` | `[ ]` | **Replace.** Host-local TCP ports the sandbox can reach. `null` allows every host-local TCP port. |
 | `publishedPorts` | `[ ]` | **Replace.** TCP ports forwarded into the sandbox, so a service the agent runs is reachable from outside. An entry is a port number or `{ port = <int>; bindAddr = "<ipv4>"; }`. |
+| `certValidityDays` | `30` | **Replace.** Days that the proxy CA and its leaf certificates stay valid, from 1 to 36500. The proxy makes a new CA for each session, so this value limits the length of one session. |
 | `extraPackages` | `[ ]` | **Append.** Extra packages added onto the built-in tool set (`agent-sandbox`'s `commonTools`). |
 | `extraRwDirs` | `[ ]` | **Append.** Extra read/write directories added onto the defaults. |
 | `extraRoDirs` | `[ ]` | **Append.** Extra read-only directories added onto the defaults. |
